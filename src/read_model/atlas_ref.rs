@@ -196,13 +196,7 @@ fn classify(
                 candidates: vec![candidate("message_id", &id_row), candidate("ic", &ic_row)],
                 graph_path: Vec::new(),
                 graph_truncated: false,
-                project: Some(ProjectView {
-                    native: NativeProject {
-                        state: "unattested",
-                        provider_project_id: None,
-                    },
-                    virtual_project,
-                }),
+                project: None,
             },
         )),
     }
