@@ -119,6 +119,17 @@ pub enum Commands {
 
 #[derive(Debug, Subcommand)]
 pub enum SyncCommand {
+    /// Bind the single corpus of this database before the first official import.
+    Bind {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long)]
+        corpus: String,
+        #[arg(long)]
+        generation: i64,
+        #[arg(long)]
+        account: Option<String>,
+    },
     /// Validate a batch and report the current tip without writing.
     Inspect {
         #[arg(long)]
@@ -269,6 +280,20 @@ mod tests {
             }
         ));
         assert!(Cli::try_parse_from(["recall", "sync", "apply", "--db", "x.sqlite"]).is_err());
+        assert!(Cli::try_parse_from([
+            "recall",
+            "sync",
+            "bind",
+            "--db",
+            "x.sqlite",
+            "--corpus",
+            "corpus-demo",
+            "--generation",
+            "3",
+            "--account",
+            "acct-a",
+        ])
+        .is_ok());
     }
 
     #[test]

@@ -5,9 +5,12 @@ The first real `recallengine-sync/v1` flow. RecallEngine publishes the revision.
 No personal export is used. The qualification corpus is bound to generation 3 before its first official import, so the labels below are `V3.0`, `V3.1`, `V3.2`, and `V4.0`. An unbound database still publishes its first official import as `V1.0`.
 
 ```text
+recall sync bind    --db history.sqlite --corpus corpus-demo --generation 3 --account acct-a
 recall sync inspect --file batch.json --db history.sqlite
 recall sync apply   --file batch.json --db history.sqlite
 ```
+
+`sync bind` records the single corpus and the generation used by the first official publication. It does not publish a revision. A second corpus in the same database is refused.
 
 Inspect opens the database read-only after migrations and does not insert a batch, an IC, or a revision. Apply is explicit. Account and corpus checks happen before the transaction. A parent that is neither in the database nor in the batch rolls the transaction back: the tip stays, and the IC that the attempt would have used is not consumed.
 

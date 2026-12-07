@@ -105,6 +105,12 @@ pub fn run(cli: Cli) -> Result<()> {
             }
         },
         Commands::Sync { action } => match action {
+            SyncCommand::Bind {
+                db,
+                corpus,
+                generation,
+                account,
+            } => sync::run_bind(db, corpus, generation, account),
             SyncCommand::Inspect { file, db } => sync::run_inspect(file, db),
             SyncCommand::Apply { file, db } => sync::run_apply(file, db),
         },

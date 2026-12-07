@@ -51,6 +51,27 @@ pub fn apply_bytes(db_path: &Path, bytes: &[u8]) -> Result<SyncReport> {
     assess(&db, bytes, true)
 }
 
+pub fn run_bind(
+    db: PathBuf,
+    corpus: String,
+    generation: i64,
+    account: Option<String>,
+) -> Result<()> {
+    let database = Database::open(&db)?;
+    database.bind_corpus(&corpus, generation, account.as_deref())?;
+    let tip = database.canonical_tip()?;
+    let body = serde_json::json!({
+        "schema": "recallengine-corpus-binding/v1",
+        "ok": true,
+        "corpus_id": corpus,
+        "generation": generation,
+        "account_fingerprint": account,
+        "tip": tip.as_ref().map(tip_view),
+    });
+    println!("{}", serde_json::to_string_pretty(&body)?);
+    Ok(())
+}
+
 pub fn run_inspect(file: PathBuf, db: PathBuf) -> Result<()> {
     finish("inspect", inspect_bytes(&db, &std::fs::read(file)?)?)
 }
