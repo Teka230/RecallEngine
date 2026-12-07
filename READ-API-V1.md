@@ -21,7 +21,7 @@ Returns the identity of the selected read source:
 ```json
 {
   "api_schema_version": "1",
-  "database_schema_version": 3,
+  "database_schema_version": 4,
   "snapshot_id": "import-run:...",
   "revision": 1,
   "generation": 1,
@@ -33,7 +33,7 @@ Returns the identity of the selected read source:
 }
 ```
 
-`snapshot_id` names the import run that published the latest canonical revision. It is `null` when no official import has committed. A running, failed, or partial run does not move it. `revision` is the monotonic publication counter. `generation` and `minor` label that publication: an official export commits `V {generation}.0`. A repeated import of the same shards, and a sidecar-only change, leave the publication in place. `coverage` is `official_export` for that commit.
+`snapshot_id` names the import run that published the latest canonical revision. It is `null` when no canonical commit exists. A running, failed, or partial run does not move it. `revision` is the monotonic publication counter. `generation` and `minor` label that publication: an official export commits `V {generation}.0`, and an acknowledged `recallengine-sync/v1` batch commits `V {generation}.{minor+1}` on the same generation. A repeated import of the same shards, a sidecar-only change, an inspection, a replay, and a rolled-back batch leave the publication in place. `coverage` is `official_export` for an official commit and `partial_graph` for a partial sync batch. See [`RE-SYNC-2.md`](RE-SYNC-2.md).
 
 ## `GET /v1/conversations`
 

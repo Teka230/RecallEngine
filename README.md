@@ -247,10 +247,11 @@ The versioned read contract used by the web UI is documented in
 provides explicit snapshot metadata, cursor pagination, `current-thread` /
 `all-active` message views, context windows, search, and stable-reference
 resolution. The `/api` routes above remain the compatibility surface.
-`GET /v1/meta` reports the latest canonical revision. That revision advances
-only when an official import commits conversation content. A failed import, a
-repeated import of the same shards, and a sidecar-only change leave it in
-place. See [`RE-HARDEN-0.md`](RE-HARDEN-0.md).
+`GET /v1/meta` reports the latest canonical revision. An official import commits
+`V {generation}.0`. `recall sync apply` is the only command that commits a later
+minor on that generation, and only after the batch changes canonical rows.
+Inspection, replay, and a rolled-back apply leave the tip in place. See
+[`RE-HARDEN-0.md`](RE-HARDEN-0.md) and [`RE-SYNC-2.md`](RE-SYNC-2.md).
 
 > [!CAUTION]
 > **Your history is extremely sensitive.** The API has **no authentication and no TLS**. Keep its default loopback binding (`127.0.0.1`). Binding a non-loopback address requires `--allow-remote` and still leaves the API unprotected — never expose it to your LAN, the internet, a reverse proxy, or untrusted users.

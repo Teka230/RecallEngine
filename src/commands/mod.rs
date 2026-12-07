@@ -6,10 +6,11 @@ pub mod search;
 pub mod serve;
 pub mod show;
 pub mod stats;
+pub mod sync;
 pub mod verify;
 pub mod web_ui;
 
-use crate::cli::{Cli, Commands, ExportTarget, ImportTarget, LegacyBranchMode};
+use crate::cli::{Cli, Commands, ExportTarget, ImportTarget, LegacyBranchMode, SyncCommand};
 use crate::error::Result;
 
 pub fn run(cli: Cli) -> Result<()> {
@@ -102,6 +103,10 @@ pub fn run(cli: Cli) -> Result<()> {
                     .unwrap_or_else(|| db.parent().unwrap().join(format!("exports/{}", profile)));
                 export::bundles::run_bundle(db, out, profile, format, force)
             }
+        },
+        Commands::Sync { action } => match action {
+            SyncCommand::Inspect { file, db } => sync::run_inspect(file, db),
+            SyncCommand::Apply { file, db } => sync::run_apply(file, db),
         },
         Commands::Search {
             db,

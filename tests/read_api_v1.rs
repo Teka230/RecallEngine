@@ -62,7 +62,7 @@ async fn meta_exposes_an_explicit_read_snapshot() {
     let (status, body) = get(serve::app(db.clone(), None), "/v1/meta").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["api_schema_version"], "1");
-    assert_eq!(body["database_schema_version"], 3);
+    assert_eq!(body["database_schema_version"], 4);
     assert_eq!(body["revision"], 1);
     assert_eq!(body["generation"], 1);
     assert_eq!(body["minor"], 0);

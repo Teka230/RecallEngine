@@ -83,6 +83,13 @@ pub enum Commands {
         #[command(subcommand)]
         target: ExportTarget,
     },
+    /// Inspect or apply one recallengine-sync/v1 batch.
+    /// Inspect never writes. Apply is explicit and is the only path that can
+    /// publish V {generation}.{minor+1}.
+    Sync {
+        #[command(subcommand)]
+        action: SyncCommand,
+    },
     Search {
         #[arg(long)]
         db: PathBuf,
@@ -107,6 +114,24 @@ pub enum Commands {
         offset: u32,
         #[arg(long)]
         json: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum SyncCommand {
+    /// Validate a batch and report the current tip without writing.
+    Inspect {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
+    },
+    /// Publish the batch in one transaction when it changes canonical rows.
+    Apply {
+        #[arg(long)]
+        file: PathBuf,
+        #[arg(long)]
+        db: PathBuf,
     },
 }
 
@@ -223,6 +248,27 @@ mod tests {
             "message-42",
         ])
         .is_err());
+    }
+
+    #[test]
+    fn sync_inspect_and_apply_require_a_batch_file() {
+        let inspect = Cli::try_parse_from([
+            "recall",
+            "sync",
+            "inspect",
+            "--file",
+            "batch.json",
+            "--db",
+            "x.sqlite",
+        ])
+        .expect("inspect parse");
+        assert!(matches!(
+            inspect.command,
+            super::Commands::Sync {
+                action: super::SyncCommand::Inspect { .. }
+            }
+        ));
+        assert!(Cli::try_parse_from(["recall", "sync", "apply", "--db", "x.sqlite"]).is_err());
     }
 
     #[test]

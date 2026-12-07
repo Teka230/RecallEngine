@@ -1075,7 +1075,7 @@ impl ReadRepository {
             .map(|publication| publication.snapshot_id))
     }
 
-    /// The latest official content publication.
+    /// The latest canonical publication, official or acknowledged sync.
     /// A failed, partial, or still-running import run is not a publication.
     /// Databases created before canonical revisions fall back to the latest
     /// completed run and leave the revision fields empty.

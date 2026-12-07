@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -384,17 +384,31 @@ fn write_fragment(
     for n in &frag.nodes {
         db.upsert_node(run_id, n)?;
     }
+    let mut preserved = HashSet::new();
     for m in &frag.messages {
         let ic = ic_map
             .get(&m.id)
             .copied()
             .ok_or_else(|| RecallError::msg(format!("missing IC for message {}", m.id)))?;
-        db.upsert_message(run_id, m, ic)?;
+        let provenance = frag
+            .conversations
+            .iter()
+            .find(|conversation| conversation.id == m.conversation_id)
+            .and_then(|conversation| conversation.update_time);
+        if db.upsert_message(run_id, m, ic, provenance)? {
+            preserved.insert(m.id.clone());
+        }
     }
     for b in &frag.content_blocks {
+        if preserved.contains(&b.message_id) {
+            continue;
+        }
         db.upsert_content_block(b)?;
     }
     for r in &frag.content_references {
+        if preserved.contains(&r.message_id) {
+            continue;
+        }
         db.upsert_content_reference(r)?;
     }
     Ok(())

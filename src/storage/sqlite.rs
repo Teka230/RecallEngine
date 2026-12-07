@@ -7,7 +7,8 @@ use uuid::Uuid;
 use crate::domain::canonical::{
     ContentBlockRecord, ContentReferenceRecord, ConversationRecord, MessageCandidate, NodeRecord,
 };
-use crate::error::Result;
+use crate::domain::digest::message_digest;
+use crate::error::{RecallError, Result};
 use crate::storage::schema;
 use crate::storage::sql_idents::{FragmentTable, SidecarTable};
 
@@ -23,6 +24,20 @@ pub struct ImportIssue {
 
 pub struct Database {
     conn: Connection,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalTip {
+    pub revision: i64,
+    pub generation: i64,
+    pub minor: i64,
+    pub coverage: String,
+}
+
+impl CanonicalTip {
+    pub fn label(&self) -> String {
+        format!("V{}.{}", self.generation, self.minor)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -190,11 +205,37 @@ impl Database {
     }
 
     pub fn upsert_conversation(&self, run_id: &str, c: &ConversationRecord) -> Result<()> {
+        let stored: Option<(Option<f64>, Option<f64>)> = self
+            .conn
+            .query_row(
+                "SELECT content_epoch, update_time FROM conversations WHERE id = ?1",
+                [&c.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let preserve = match stored {
+            Some((epoch, update_time)) => match (epoch.or(update_time), c.update_time) {
+                (Some(stored_epoch), Some(incoming)) => incoming <= stored_epoch,
+                (Some(_), None) => true,
+                _ => false,
+            },
+            None => false,
+        };
+        if preserve {
+            self.conn.execute(
+                "UPDATE conversations
+                 SET last_seen_import_run_id = ?1, source_relative_path = ?2
+                 WHERE id = ?3",
+                params![run_id, c.source_relative_path, c.id],
+            )?;
+            return Ok(());
+        }
         self.conn.execute(
             "INSERT INTO conversations
              (id, title, create_time, update_time, current_node_id, default_model_slug,
-              is_archived, is_starred, source_relative_path, last_seen_import_run_id, is_active, raw_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1,?11)
+              is_archived, is_starred, source_relative_path, last_seen_import_run_id, is_active, raw_json,
+              content_source, content_epoch)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,1,?11,'official',?12)
              ON CONFLICT(id) DO UPDATE SET
                title = excluded.title,
                create_time = excluded.create_time,
@@ -206,7 +247,9 @@ impl Database {
                source_relative_path = excluded.source_relative_path,
                last_seen_import_run_id = excluded.last_seen_import_run_id,
                is_active = 1,
-               raw_json = excluded.raw_json",
+               raw_json = excluded.raw_json,
+               content_source = 'official',
+               content_epoch = excluded.content_epoch",
             params![
                 c.id,
                 c.title,
@@ -219,6 +262,7 @@ impl Database {
                 c.source_relative_path,
                 run_id,
                 c.raw_json,
+                c.update_time,
             ],
         )?;
         Ok(())
@@ -250,13 +294,58 @@ impl Database {
         Ok(())
     }
 
-    pub fn upsert_message(&self, run_id: &str, m: &MessageCandidate, ic: i64) -> Result<()> {
+    /// Returns true when the confirmed body is kept.
+    /// An official payload that is not strictly newer does not replace it.
+    pub fn upsert_message(
+        &self,
+        run_id: &str,
+        m: &MessageCandidate,
+        ic: i64,
+        provenance_epoch: Option<f64>,
+    ) -> Result<bool> {
+        let digest = message_digest(m.role.as_deref().unwrap_or(""), &m.content);
+        let existing: Option<(Option<String>, Option<f64>)> = self
+            .conn
+            .query_row(
+                "SELECT content_digest, content_epoch FROM messages WHERE id = ?1",
+                [&m.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((stored_digest, stored_epoch)) = existing {
+            let newer = match (stored_epoch, provenance_epoch) {
+                (Some(stored), Some(incoming)) => incoming > stored,
+                (None, _) => true,
+                (Some(_), None) => false,
+            };
+            if !newer {
+                self.conn.execute(
+                    "UPDATE messages
+                     SET last_seen_import_run_id = ?1,
+                         source_relative_path = ?2,
+                         source_shard_index = ?3
+                     WHERE id = ?4",
+                    params![run_id, m.source_relative_path, m.source_shard_index, m.id],
+                )?;
+                if stored_digest.as_deref() != Some(digest.as_str()) {
+                    self.insert_content_variant(
+                        &m.id,
+                        &digest,
+                        None,
+                        "official_older",
+                        "conflict",
+                        &m.raw_json,
+                    )?;
+                }
+                return Ok(true);
+            }
+        }
         self.conn.execute(
             "INSERT INTO messages
              (id, ic, node_id, conversation_id, role, author_name, create_time, create_time_raw, timestamp,
               source_shard_index, source_node_order, model_slug, content_type, source_relative_path,
-              last_seen_import_run_id, is_active, raw_json)
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,1,?16)
+              last_seen_import_run_id, is_active, raw_json, content_digest, content_source, content_epoch)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,1,?16,?17,'official',?18)
              ON CONFLICT(id) DO UPDATE SET
                node_id = excluded.node_id,
                conversation_id = excluded.conversation_id,
@@ -272,7 +361,10 @@ impl Database {
                source_relative_path = excluded.source_relative_path,
                last_seen_import_run_id = excluded.last_seen_import_run_id,
                is_active = 1,
-               raw_json = excluded.raw_json",
+               raw_json = excluded.raw_json,
+               content_digest = excluded.content_digest,
+               content_source = 'official',
+               content_epoch = excluded.content_epoch",
             params![
                 m.id,
                 ic,
@@ -290,7 +382,31 @@ impl Database {
                 m.source_relative_path,
                 run_id,
                 m.raw_json,
+                digest,
+                provenance_epoch,
             ],
+        )?;
+        Ok(false)
+    }
+
+    pub fn insert_content_variant(
+        &self,
+        message_id: &str,
+        digest: &str,
+        batch_id: Option<&str>,
+        source: &str,
+        status: &str,
+        raw_json: &str,
+    ) -> Result<()> {
+        let created_at = OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default();
+        self.conn.execute(
+            "INSERT INTO content_variants
+             (message_id, digest, batch_id, source, status, raw_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(message_id, digest) DO NOTHING",
+            params![message_id, digest, batch_id, source, status, raw_json, created_at],
         )?;
         Ok(())
     }
@@ -359,11 +475,16 @@ impl Database {
             [],
             |row| row.get(0),
         )?;
-        let generation: i64 = self.conn.query_row(
-            "SELECT COALESCE(MAX(generation), 0) + 1 FROM canonical_revisions",
+        let max_generation: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(generation), 0) FROM canonical_revisions",
             [],
             |row| row.get(0),
         )?;
+        let generation = if max_generation == 0 {
+            self.bound_generation()?.unwrap_or(1)
+        } else {
+            max_generation + 1
+        };
         self.conn.execute(
             "INSERT INTO canonical_revisions
              (revision, import_run_id, published_at, coverage, generation, minor)
@@ -371,6 +492,130 @@ impl Database {
             params![revision, run_id, published_at, generation],
         )?;
         Ok(revision)
+    }
+
+    /// Publish V {generation}.{minor+1} for one acknowledged sync batch.
+    /// The caller has already committed canonical rows in this transaction.
+    pub fn publish_sync_revision(&self, run_id: &str, coverage: &str) -> Result<CanonicalTip> {
+        if coverage != "partial_graph" && coverage != "full_observed_graph" {
+            return Err(RecallError::msg("unsupported sync coverage"));
+        }
+        let current = self
+            .canonical_tip()?
+            .ok_or_else(|| RecallError::msg("no canonical tip"))?;
+        let published_at = OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default();
+        let revision: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(revision), 0) + 1 FROM canonical_revisions",
+            [],
+            |row| row.get(0),
+        )?;
+        let minor = current.minor + 1;
+        self.conn.execute(
+            "INSERT INTO canonical_revisions
+             (revision, import_run_id, published_at, coverage, generation, minor)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                revision,
+                run_id,
+                published_at,
+                coverage,
+                current.generation,
+                minor
+            ],
+        )?;
+        Ok(CanonicalTip {
+            revision,
+            generation: current.generation,
+            minor,
+            coverage: coverage.to_string(),
+        })
+    }
+
+    pub fn canonical_tip(&self) -> Result<Option<CanonicalTip>> {
+        self.conn
+            .query_row(
+                "SELECT revision, generation, minor, coverage
+                 FROM canonical_revisions ORDER BY revision DESC LIMIT 1",
+                [],
+                |row| {
+                    Ok(CanonicalTip {
+                        revision: row.get(0)?,
+                        generation: row.get(1)?,
+                        minor: row.get(2)?,
+                        coverage: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    pub fn bound_generation(&self) -> Result<Option<i64>> {
+        self.conn
+            .query_row("SELECT generation FROM corpus_binding LIMIT 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Bind the single corpus of this database. The generation is used by the
+    /// first official publication when no revision exists yet.
+    pub fn bind_corpus(
+        &self,
+        corpus_id: &str,
+        generation: i64,
+        account: Option<&str>,
+    ) -> Result<()> {
+        if corpus_id.is_empty() || generation < 1 {
+            return Err(RecallError::msg("invalid corpus binding"));
+        }
+        let existing: Option<(String, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT corpus_id, account_fingerprint FROM corpus_binding LIMIT 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let now = OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default();
+        match existing {
+            None => {
+                self.conn.execute(
+                    "INSERT INTO corpus_binding
+                     (corpus_id, account_fingerprint, generation, bound_at)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![corpus_id, account, generation, now],
+                )?;
+            }
+            Some((bound_id, _)) if bound_id != corpus_id => {
+                return Err(RecallError::msg(
+                    "corpus_mismatch: this database is already bound",
+                ));
+            }
+            Some((_, Some(bound_account))) => {
+                if let Some(account) = account {
+                    if account != bound_account {
+                        return Err(RecallError::msg(
+                            "account_changed: corpus account is already bound",
+                        ));
+                    }
+                }
+            }
+            Some((_, None)) => {
+                if account.is_some() {
+                    self.conn.execute(
+                        "UPDATE corpus_binding SET account_fingerprint = ?1 WHERE corpus_id = ?2",
+                        params![account, corpus_id],
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn reconcile_fragment(&self, run_id: &str, relative_path: &str) -> Result<()> {
