@@ -21,14 +21,19 @@ Returns the identity of the selected read source:
 ```json
 {
   "api_schema_version": "1",
-  "database_schema_version": 2,
+  "database_schema_version": 3,
   "snapshot_id": "import-run:...",
+  "revision": 1,
+  "generation": 1,
+  "minor": 0,
+  "coverage": "official_export",
+  "committed": true,
   "database_path": "/path/to/recall.sqlite",
   "read_only": true
 }
 ```
 
-`snapshot_id` is derived from the latest completed or partial canonical import run. It is `null` when the database has no completed logical import yet.
+`snapshot_id` names the import run that published the latest canonical revision. It is `null` when no official import has committed. A running, failed, or partial run does not move it. `revision` is the monotonic publication counter. `generation` and `minor` label that publication: an official export commits `V {generation}.0`. A repeated import of the same shards, and a sidecar-only change, leave the publication in place. `coverage` is `official_export` for that commit.
 
 ## `GET /v1/conversations`
 

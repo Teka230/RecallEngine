@@ -153,6 +153,15 @@ struct SearchCursor {
     message_id: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CanonicalPublication {
+    pub snapshot_id: String,
+    pub revision: Option<i64>,
+    pub generation: Option<i64>,
+    pub minor: Option<i64>,
+    pub coverage: Option<String>,
+}
+
 pub struct ReadRepository {
     conn: Connection,
 }
@@ -1061,16 +1070,66 @@ impl ReadRepository {
     }
 
     pub fn latest_snapshot_id(&self) -> Result<Option<String>> {
+        Ok(self
+            .latest_publication()?
+            .map(|publication| publication.snapshot_id))
+    }
+
+    /// The latest official content publication.
+    /// A failed, partial, or still-running import run is not a publication.
+    /// Databases created before canonical revisions fall back to the latest
+    /// completed run and leave the revision fields empty.
+    pub fn latest_publication(&self) -> Result<Option<CanonicalPublication>> {
+        let has_revisions: i64 = self.conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'canonical_revisions'
+             )",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_revisions == 1 {
+            return self
+                .conn
+                .query_row(
+                    "SELECT revision, generation, minor, coverage, import_run_id
+                     FROM canonical_revisions
+                     ORDER BY revision DESC
+                     LIMIT 1",
+                    [],
+                    |row| {
+                        let run_id: String = row.get(4)?;
+                        Ok(CanonicalPublication {
+                            snapshot_id: format!("import-run:{run_id}"),
+                            revision: Some(row.get(0)?),
+                            generation: Some(row.get(1)?),
+                            minor: Some(row.get(2)?),
+                            coverage: Some(row.get(3)?),
+                        })
+                    },
+                )
+                .optional()
+                .map_err(Into::into);
+        }
+
         self.conn
             .query_row(
                 "SELECT id FROM import_runs
-                 WHERE status IN ('completed', 'partial') AND completed_at IS NOT NULL
-                 ORDER BY completed_at DESC, id DESC LIMIT 1",
+                 WHERE status = 'completed' AND completed_at IS NOT NULL
+                 ORDER BY completed_at DESC, id DESC
+                 LIMIT 1",
                 [],
-                |row| row.get(0),
+                |row| {
+                    let run_id: String = row.get(0)?;
+                    Ok(CanonicalPublication {
+                        snapshot_id: format!("import-run:{run_id}"),
+                        revision: None,
+                        generation: None,
+                        minor: None,
+                        coverage: None,
+                    })
+                },
             )
             .optional()
-            .map(|id| id.map(|value: String| format!("import-run:{value}")))
             .map_err(Into::into)
     }
 

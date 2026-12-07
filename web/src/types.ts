@@ -8,6 +8,11 @@ export interface Page<T> {
 export interface MetaResponse {
   api_schema_version: string;
   database_schema_version: number;
+  revision?: number | null;
+  generation?: number | null;
+  minor?: number | null;
+  coverage?: string | null;
+  committed?: boolean;
   snapshot_id: string | null;
   database_path: string;
   read_only: boolean;

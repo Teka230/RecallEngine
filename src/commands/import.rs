@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use crate::cli::AssetMode;
 
@@ -76,7 +76,9 @@ pub fn run_chatgpt_import(
             });
         }
     } else if strict {
-        return Err(RecallError::msg("manifest required in strict mode"));
+        let message = "manifest required in strict mode";
+        db.finish_import_run(&run_id, "failed", None, Some(message))?;
+        return Err(RecallError::msg(message));
     }
 
     let is_first_import = message_count(db.connection())? == 0;
@@ -172,6 +174,7 @@ pub fn run_chatgpt_import(
     }
 
     let mut canonical_committed = false;
+    let mut import_failed = false;
     let mut asset_mapping = if let Some(p) = &layout.asset_mapping_path {
         load_asset_mapping(p)?
     } else {
@@ -206,7 +209,6 @@ pub fn run_chatgpt_import(
             let frag = match parse_fragment(&layout, path, *shard_index) {
                 Ok(fragment) => fragment,
                 Err(e) => {
-                    any_fragment_failed = true;
                     issues.push(ImportIssue {
                         severity: "error",
                         code: "FRAGMENT_PARSE_ERROR",
@@ -223,17 +225,15 @@ pub fn run_chatgpt_import(
             let sp = format!("sp_{}", frag.shard_index);
             // Trusted savepoint name: shard_index is an internal integer, not user input.
             let _ = conn.execute_batch(&format!("SAVEPOINT {sp};"));
-            if let Err(e) = write_fragment(&db, &run_id, &frag, &ic_batch.assignments)
-                .and_then(|_| {
+            if let Err(e) =
+                write_fragment(&db, &run_id, &frag, &ic_batch.assignments).and_then(|_| {
                     write_fragment_asset_links(&db, &run_id, &frag, &asset_mapping, &mut issues)
                 })
-                .and_then(|_| db.reconcile_fragment(&run_id, &frag.relative_path))
             {
                 warn!("Error writing fragment {}: {:?}", frag.shard_index, e);
                 write_err = Some(e);
                 let _ = conn.execute_batch(&format!("ROLLBACK TO {sp};"));
                 ok = false;
-                any_fragment_failed = true;
                 break;
             }
             let _ = conn.execute_batch(&format!("RELEASE {sp};"));
@@ -252,6 +252,7 @@ pub fn run_chatgpt_import(
                 )?;
             }
         } else {
+            import_failed = true;
             if let Err(rollback_err) = conn.execute("ROLLBACK", []) {
                 warn!(
                     "explicit ROLLBACK failed (transaction may have already aborted): {:?}",
@@ -259,9 +260,9 @@ pub fn run_chatgpt_import(
                 );
             }
             let message = if let Some(ref e) = write_err {
-                format!("canonical write rolled back due to fragment failure: {}", e)
+                format!("canonical write rolled back: {e}")
             } else {
-                "canonical write rolled back due to fragment failure".to_string()
+                "canonical write rolled back".to_string()
             };
             issues.push(ImportIssue {
                 severity: "error",
@@ -272,19 +273,47 @@ pub fn run_chatgpt_import(
                 message,
             });
         }
-    } else if needs_atomic && any_fragment_failed && is_first_import {
-        info!("first import partial — canonical data rolled back");
+    } else if any_fragment_failed {
+        import_failed = true;
+        info!("canonical data was not committed");
     }
 
-    if canonical_committed {
-        import_sidecars(&mut db, &run_id, &layout, &mut issues)?;
+    if !import_failed {
+        let absent = db.count_preserved_absences(&run_id, &skipped_shards)?;
+        if absent > 0 {
+            issues.push(ImportIssue {
+                severity: "warning",
+                code: "ABSENT_NOT_DELETED",
+                entity_type: Some("message".to_string()),
+                entity_id: None,
+                source_relative_path: None,
+                message: format!(
+                    "{absent} active messages were absent from the rewritten export and were kept"
+                ),
+            });
+        }
+        if let Err(error) = import_sidecars(&mut db, &run_id, &layout, &mut issues) {
+            issues.push(ImportIssue {
+                severity: "error",
+                code: "SIDECAR_IMPORT",
+                entity_type: None,
+                entity_id: None,
+                source_relative_path: None,
+                message: error.to_string(),
+            });
+            if !canonical_committed {
+                import_failed = true;
+            }
+        }
     }
 
     for issue in &issues {
         db.insert_issue(&run_id, issue)?;
     }
 
-    let status = if any_fragment_failed {
+    let status = if import_failed && !canonical_committed {
+        "failed"
+    } else if import_failed {
         "partial"
     } else {
         "completed"
@@ -293,9 +322,16 @@ pub fn run_chatgpt_import(
     let stats = compute_stats(&db, &ic_batch, canonical_committed)?;
     if canonical_committed {
         record_acceptance_divergences(&db, &run_id, &stats)?;
+        db.publish_official_revision(&run_id)?;
     }
     let stats_json = serde_json::to_string(&stats)?;
-    db.finish_import_run(&run_id, status, Some(&stats_json), None)?;
+    let error_summary = issues.iter().rev().find(|issue| issue.severity == "error");
+    db.finish_import_run(
+        &run_id,
+        status,
+        Some(&stats_json),
+        error_summary.map(|issue| issue.message.as_str()),
+    )?;
 
     let reports_dir = Database::reports_dir(&db_path);
     fs::create_dir_all(&reports_dir)?;
@@ -303,8 +339,12 @@ pub fn run_chatgpt_import(
     fs::write(&report_path, &stats_json)?;
 
     info!("import {status}: {report_path:?}");
-    if status == "partial" {
-        warn!("import completed with errors — see import_issues");
+    if status != "completed" {
+        let summary = error_summary
+            .map(|issue| issue.message.clone())
+            .unwrap_or_else(|| format!("import {status}"));
+        warn!("import {status}: {summary}");
+        return Err(RecallError::msg(summary));
     }
 
     Ok(())
@@ -372,6 +412,14 @@ fn import_asset_catalog(
     issues: &mut Vec<ImportIssue>,
 ) -> Result<()> {
     let export_root = &layout.root;
+
+    for source_key in mapping.keys() {
+        if unsafe_asset_key(source_key) {
+            return Err(RecallError::msg(format!(
+                "unsafe asset key rejected: {source_key}"
+            )));
+        }
+    }
 
     for (source_key, display_name) in mapping {
         let rel = source_key.clone();
@@ -470,6 +518,19 @@ fn import_asset_catalog(
     }
 
     Ok(())
+}
+
+fn unsafe_asset_key(key: &str) -> bool {
+    key.is_empty()
+        || key.contains('\0')
+        || key.contains('\\')
+        || Path::new(key).is_absolute()
+        || Path::new(key).components().any(|component| {
+            matches!(
+                component,
+                Component::ParentDir | Component::RootDir | Component::Prefix(_)
+            )
+        })
 }
 
 fn write_fragment_asset_links(

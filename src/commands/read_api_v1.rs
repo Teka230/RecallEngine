@@ -36,6 +36,11 @@ struct MetaResponse {
     api_schema_version: &'static str,
     database_schema_version: u32,
     snapshot_id: Option<String>,
+    revision: Option<i64>,
+    generation: Option<i64>,
+    minor: Option<i64>,
+    coverage: Option<String>,
+    committed: bool,
     database_path: String,
     read_only: bool,
 }
@@ -175,10 +180,16 @@ type ApiResult<T> = std::result::Result<Json<T>, (StatusCode, String)>;
 
 async fn get_meta(State(state): State<AppState>) -> ApiResult<MetaResponse> {
     let repository = repository(&state)?;
+    let publication = repository.latest_publication().map_err(map_error)?;
     Ok(Json(MetaResponse {
         api_schema_version: "1",
         database_schema_version: CURRENT_SCHEMA_VERSION,
-        snapshot_id: repository.latest_snapshot_id().map_err(map_error)?,
+        snapshot_id: publication.as_ref().map(|item| item.snapshot_id.clone()),
+        revision: publication.as_ref().and_then(|item| item.revision),
+        generation: publication.as_ref().and_then(|item| item.generation),
+        minor: publication.as_ref().and_then(|item| item.minor),
+        coverage: publication.as_ref().and_then(|item| item.coverage.clone()),
+        committed: publication.is_some(),
         database_path: state.db_path.display().to_string(),
         read_only: true,
     }))
