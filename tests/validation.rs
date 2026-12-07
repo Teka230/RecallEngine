@@ -20,7 +20,9 @@ fn corrupt_fragment_on_first_import_leaves_no_messages() {
     fs::write(export.join("conversations-001.json"), "NOT VALID JSON").unwrap();
 
     let db = tmp.path().join("history.sqlite");
-    run_chatgpt_import(export, db.clone(), AssetMode::External, None, false, None).unwrap();
+    let error = run_chatgpt_import(export, db.clone(), AssetMode::External, None, false, None)
+        .expect_err("a broken shard must not report success");
+    assert!(!error.to_string().is_empty());
 
     let database = Database::open(&db).unwrap();
     let conn = database.connection();
@@ -29,17 +31,21 @@ fn corrupt_fragment_on_first_import_leaves_no_messages() {
         .unwrap();
     assert_eq!(
         count, 0,
-        "partial first import must rollback canonical messages"
+        "failed first import must leave no canonical messages"
     );
 
-    let partial: i64 = conn
+    let failed: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM import_runs WHERE status = 'partial'",
+            "SELECT COUNT(*) FROM import_runs WHERE status = 'failed'",
             [],
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(partial, 1);
+    assert_eq!(failed, 1);
+    let published: i64 = conn
+        .query_row("SELECT COUNT(*) FROM canonical_revisions", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(published, 0);
 }
 
 #[test]

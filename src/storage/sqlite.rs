@@ -325,6 +325,54 @@ impl Database {
         Ok(())
     }
 
+    /// Messages still active on a path this run rewrote or dropped.
+    /// Skipped shards keep their previous rows and are not absences.
+    /// The caller records the count and leaves `is_active` unchanged.
+    pub fn count_preserved_absences(&self, run_id: &str, skipped_paths: &[String]) -> Result<i64> {
+        let mut statement = self.conn.prepare(
+            "SELECT source_relative_path, COUNT(*)
+             FROM messages
+             WHERE is_active = 1 AND last_seen_import_run_id != ?1
+             GROUP BY source_relative_path",
+        )?;
+        let rows = statement.query_map(params![run_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut total = 0;
+        for row in rows {
+            let (path, count) = row?;
+            if !skipped_paths.iter().any(|skipped| skipped == &path) {
+                total += count;
+            }
+        }
+        Ok(total)
+    }
+
+    /// Publish V {generation}.0 for one committed official import.
+    /// A no-op, a rollback, and a sidecar-only pass must not call this.
+    pub fn publish_official_revision(&self, run_id: &str) -> Result<i64> {
+        let published_at = OffsetDateTime::now_utc()
+            .format(&time::format_description::well_known::Rfc3339)
+            .unwrap_or_default();
+        let revision: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(revision), 0) + 1 FROM canonical_revisions",
+            [],
+            |row| row.get(0),
+        )?;
+        let generation: i64 = self.conn.query_row(
+            "SELECT COALESCE(MAX(generation), 0) + 1 FROM canonical_revisions",
+            [],
+            |row| row.get(0),
+        )?;
+        self.conn.execute(
+            "INSERT INTO canonical_revisions
+             (revision, import_run_id, published_at, coverage, generation, minor)
+             VALUES (?1, ?2, ?3, 'official_export', ?4, 0)",
+            params![revision, run_id, published_at, generation],
+        )?;
+        Ok(revision)
+    }
+
     pub fn reconcile_fragment(&self, run_id: &str, relative_path: &str) -> Result<()> {
         for table in FragmentTable::ALL {
             // Identifier slot: only FragmentTable::sql_name() may supply the table name.
