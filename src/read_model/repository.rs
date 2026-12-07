@@ -180,6 +180,13 @@ impl ReadRepository {
         Ok(repository)
     }
 
+    pub fn resolve_atlas_ref(
+        &self,
+        query: &crate::read_model::atlas_ref::AtlasRefQuery,
+    ) -> Result<crate::read_model::atlas_ref::AtlasRefDocument> {
+        crate::read_model::atlas_ref::resolve(&self.conn, query)
+    }
+
     fn validate_schema(&self) -> Result<()> {
         for table in [
             "import_runs",

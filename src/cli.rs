@@ -90,6 +90,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: SyncCommand,
     },
+    /// Resolve one Atlas reference against the published revision. Read only.
+    Ref {
+        #[command(subcommand)]
+        action: RefCommand,
+    },
     Search {
         #[arg(long)]
         db: PathBuf,
@@ -143,6 +148,25 @@ pub enum SyncCommand {
         file: PathBuf,
         #[arg(long)]
         db: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub enum RefCommand {
+    /// Print an atlas-ref/v1 document for a message id, an IC, or both.
+    Resolve {
+        #[arg(long)]
+        db: PathBuf,
+        #[arg(long, required_unless_present = "ic")]
+        message_id: Option<String>,
+        #[arg(long, required_unless_present = "message_id")]
+        ic: Option<i64>,
+        #[arg(long)]
+        conversation_id: Option<String>,
+        #[arg(long)]
+        virtual_project: Option<String>,
+        #[arg(long)]
+        revision: Option<i64>,
     },
 }
 
@@ -294,6 +318,19 @@ mod tests {
             "acct-a",
         ])
         .is_ok());
+        assert!(Cli::try_parse_from([
+            "recall",
+            "ref",
+            "resolve",
+            "--db",
+            "x.sqlite",
+            "--message-id",
+            "msg-a",
+            "--ic",
+            "1",
+        ])
+        .is_ok());
+        assert!(Cli::try_parse_from(["recall", "ref", "resolve", "--db", "x.sqlite"]).is_err());
     }
 
     #[test]

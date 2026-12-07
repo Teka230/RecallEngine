@@ -1,3 +1,4 @@
+pub mod atlas_ref;
 pub mod browse;
 pub mod export;
 pub mod import;
@@ -10,7 +11,9 @@ pub mod sync;
 pub mod verify;
 pub mod web_ui;
 
-use crate::cli::{Cli, Commands, ExportTarget, ImportTarget, LegacyBranchMode, SyncCommand};
+use crate::cli::{
+    Cli, Commands, ExportTarget, ImportTarget, LegacyBranchMode, RefCommand, SyncCommand,
+};
 use crate::error::Result;
 
 pub fn run(cli: Cli) -> Result<()> {
@@ -103,6 +106,23 @@ pub fn run(cli: Cli) -> Result<()> {
                     .unwrap_or_else(|| db.parent().unwrap().join(format!("exports/{}", profile)));
                 export::bundles::run_bundle(db, out, profile, format, force)
             }
+        },
+        Commands::Ref { action } => match action {
+            RefCommand::Resolve {
+                db,
+                message_id,
+                ic,
+                conversation_id,
+                virtual_project,
+                revision,
+            } => atlas_ref::run_resolve(
+                db,
+                message_id,
+                ic,
+                conversation_id,
+                virtual_project,
+                revision,
+            ),
         },
         Commands::Sync { action } => match action {
             SyncCommand::Bind {

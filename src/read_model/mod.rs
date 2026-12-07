@@ -1,3 +1,4 @@
+pub mod atlas_ref;
 mod repository;
 
 pub use repository::{

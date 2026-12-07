@@ -130,6 +130,12 @@ Query parameters are `q`, `limit`, and `cursor`. Results are message-level hits 
 
 Resolves either the human reference (`[IC:42 | msg:message-id]`) or the token form (`ref:ic/42/uuid/message-id`). The response includes the requested form, the canonical human and token forms, and the resolved message.
 
+## `GET /v1/atlas-ref`
+
+Additional read-only contract `atlas-ref/v1`. It does not replace the routes above and it does not change their JSON. Query parameters are `message_id`, `ic`, `conversation_id`, `virtual_project_id`, and `revision`. At least one of `message_id` or `ic` is required.
+
+The document reports `exact`, `mismatch`, `inactive`, `unresolved`, `revision_mismatch`, or `no_revision`. A pinned revision that is not the published tip returns `revision_mismatch` and no message: the current rows are not rewritten as an older revision. `graph_path` is the node chain of one resolved message. Native project membership is `known`, `unknown`, or `unattested`. A virtual project id is echoed and is not stored. See [`ATLAS-CORE-1.md`](ATLAS-CORE-1.md).
+
 ## Compatibility boundary
 
 GPTExtractor may consume an explicit RecallEngine projection or a selected RecallEngine database, but it does not define this contract and it does not select the canonical database implicitly.

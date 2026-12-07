@@ -10,6 +10,7 @@ use super::serve::AppState;
 use crate::{
     domain::reference::{is_reference_role, MessageReference},
     read_model::{
+        atlas_ref::{AtlasRefDocument, AtlasRefQuery},
         AssetView, ConversationListItem, MessageView, MessageViewMode, ReadRepository, SearchHit,
     },
     storage::CURRENT_SCHEMA_VERSION,
@@ -29,6 +30,7 @@ pub(crate) fn router() -> Router<AppState> {
         .route("/messages/{id}/context", get(get_context))
         .route("/search", get(search))
         .route("/references/{*reference}", get(resolve_reference))
+        .route("/atlas-ref", get(resolve_atlas_ref))
 }
 
 #[derive(Debug, Serialize)]
@@ -346,6 +348,32 @@ async fn search(
     }))
 }
 
+#[derive(Debug, Deserialize)]
+struct AtlasRefQueryParams {
+    message_id: Option<String>,
+    ic: Option<i64>,
+    conversation_id: Option<String>,
+    virtual_project_id: Option<String>,
+    revision: Option<i64>,
+}
+
+async fn resolve_atlas_ref(
+    State(state): State<AppState>,
+    Query(query): Query<AtlasRefQueryParams>,
+) -> ApiResult<AtlasRefDocument> {
+    let repository = repository(&state)?;
+    let document = repository
+        .resolve_atlas_ref(&AtlasRefQuery {
+            message_id: query.message_id,
+            ic: query.ic,
+            conversation_id: query.conversation_id,
+            virtual_project_id: query.virtual_project_id,
+            revision: query.revision,
+        })
+        .map_err(map_atlas_error)?;
+    Ok(Json(document))
+}
+
 async fn resolve_reference(
     State(state): State<AppState>,
     Path(reference): Path<String>,
@@ -504,6 +532,18 @@ fn bad_request(message: impl Into<String>) -> (StatusCode, String) {
 
 fn not_found(message: impl Into<String>) -> (StatusCode, String) {
     (StatusCode::NOT_FOUND, message.into())
+}
+
+fn map_atlas_error(error: impl std::fmt::Display) -> (StatusCode, String) {
+    let message = error.to_string();
+    if message.contains("required")
+        || message.contains("must be")
+        || message.contains("too long")
+        || message.contains("identifier")
+    {
+        return bad_request(message);
+    }
+    map_error(message)
 }
 
 fn map_error(error: impl std::fmt::Display) -> (StatusCode, String) {

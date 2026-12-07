@@ -204,6 +204,8 @@ Start the read-only API against an imported database:
 curl http://127.0.0.1:8788/api/health
 ```
 
+`recall ref resolve` and `GET /v1/atlas-ref` answer `atlas-ref/v1` from the published tip. They do not write, and they leave the existing `/v1` responses unchanged. See [ATLAS-CORE-1.md](ATLAS-CORE-1.md).
+
 The same command serves the read-only web UI. Build it once before starting
 `recall serve`:
 
